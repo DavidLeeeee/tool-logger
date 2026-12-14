@@ -1,0 +1,16 @@
+# tool-logger
+
+> Zero-dependency Python package for tamper-evident audit logs of AI agent tool calls: JSONL records chained with SHA-256 and signed with HMAC-SHA256, a decorator, a tooljigi sink, and a verify CLI. Python 3.11+.
+
+Install: `pip install tool-logger`.
+
+- `AuditLog(path, hmac_key=... | hmac_key_env="NAME", redact_keys=[...], redact=fn, max_str=4096, durable=False)`; `{pid}` in path for one file per process.
+- `log.write(event, tool=None, data=None) -> record`; `@log.record` / `@log.record(name=..., include_result=True)` logs a "call" record before and a "result" record after (sync/async); if the call record cannot be written the function does not run.
+- `verify(path, key=None, expect_head=None, expect_count=None) -> Report(ok, count, head, problems)`.
+- CLI: `tool-logger verify FILE [--key-env NAME] [--expect-head HASH] [--expect-count N]`, `tool-logger head FILE`.
+- tooljigi: `Jigi(..., sinks=[LoggerSink])` with `[logger]` section: `path` (required), `hmac_key_env`, `redact_keys`, `include_result`, `log_list`, `durable`, `max_str`.
+- Secret-looking keys (password, secret, token, api_key, authorization, cookie, private_key, credential) are redacted by default.
+
+## Docs
+
+- [README](https://github.com/DavidLeeeee/tool-logger/blob/main/README.md)
