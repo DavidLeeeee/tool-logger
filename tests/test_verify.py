@@ -20,9 +20,11 @@ def signed(tmp_path: Path) -> Path:
 
 
 def rewrite(path: Path, edit: object) -> None:
-    rows = path.read_text().splitlines()
+    # Bytes, not text mode: on Windows text mode would write "\r\n", which the verifier rightly
+    # reports as a changed (non-canonical) line.
+    rows = path.read_bytes().decode().splitlines()
     rows = edit(rows)  # type: ignore[operator]
-    path.write_text("".join(r + "\n" for r in rows))
+    path.write_bytes("".join(r + "\n" for r in rows).encode())
 
 
 def messages(path: Path, **kwargs: object) -> list[str]:
