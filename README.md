@@ -82,12 +82,18 @@ Every decision (who, which tool, which arguments, which gate decided and why, ap
 
 ## Notes
 
-- **One writer per file.** Use `{pid}` in the path (`logs/calls-{pid}.jsonl`) when several processes log.
+- **Several processes, one file.** Web server workers may share a file: each write takes a lock shared by all processes (a `.<name>.lock` file beside the log) and continues the chain from the record actually last in the file. `{pid}` in the path still gives each process its own file.
+- **One file per day.** `{date}` in the path (`logs/calls-{date}.jsonl`, UTC) starts a new file and chain every day. Do not rotate with tools that cut or copy-and-truncate the file (`logrotate copytruncate`): that breaks the chain.
+- **Verify many files.** `tool-logger verify "logs/calls-*.jsonl"` (the pattern is expanded by tool-logger, so it works in PowerShell too), or `verify_many([...])` in code. Verification streams the file: memory use does not grow with the log.
 - **Fail closed.** If `@log.record` cannot write the "call" record, the function does not run. A damaged last line stops `AuditLog` from opening the file until you run `verify`.
 - `durable=True` calls `fsync` after every record.
 - Planned: Ed25519 signatures and RFC 3161 timestamps as a `[sign]` extra.
 
 OWASP Top 10 for Agentic Applications: evidence for investigating **ASI02** (tool misuse) and **ASI10** (rogue agents).
+
+## Stability
+
+From 1.0.0 this package follows [Semantic Versioning](https://semver.org/). The public API is everything exported in `__all__`, plus the `[logger]` section, the log record format and the `tool-logger` CLI. Breaking changes come only in a new major version; something to be removed first warns (`DeprecationWarning`) for at least one minor release. Security fixes go to the latest minor release of the current major version (see [SECURITY.md](SECURITY.md)).
 
 ## License
 

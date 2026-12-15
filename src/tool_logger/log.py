@@ -6,6 +6,7 @@ import functools
 import inspect
 import json
 import os
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterable, Mapping
@@ -35,6 +36,49 @@ _MAX_LINE = 16 * 1024 * 1024
 
 def _now() -> str:
     return datetime.fromtimestamp(time.time(), UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
+
+
+def _today() -> str:
+    return datetime.fromtimestamp(time.time(), UTC).strftime("%Y-%m-%d")
+
+
+class _FileLock:
+    """An exclusive lock shared by every process writing one log (a ``.<name>.lock`` file beside it)."""
+
+    def __init__(self, path: Path) -> None:
+        self._path = path.with_name(f".{path.name}.lock")
+        self._fd = -1
+
+    def __enter__(self) -> _FileLock:
+        self._fd = os.open(self._path, os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o600)
+        try:
+            if sys.platform == "win32":  # pragma: no cover - Windows (tested in the Windows CI job)
+                import msvcrt
+
+                os.lseek(self._fd, 0, os.SEEK_SET)
+                msvcrt.locking(self._fd, msvcrt.LK_LOCK, 1)  # retries for 10 s, then raises
+            else:
+                import fcntl
+
+                fcntl.flock(self._fd, fcntl.LOCK_EX)
+        except BaseException:
+            os.close(self._fd)
+            raise
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        try:
+            if sys.platform == "win32":  # pragma: no cover - Windows
+                import msvcrt
+
+                os.lseek(self._fd, 0, os.SEEK_SET)
+                msvcrt.locking(self._fd, msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(self._fd, fcntl.LOCK_UN)
+        finally:
+            os.close(self._fd)
 
 
 def _read_last_line(path: Path) -> bytes | None:
@@ -95,7 +139,11 @@ class AuditLog:
     HMAC key, each record is also signed: without the key nobody can rebuild a
     valid chain after editing it.
 
-    One process writes one file. ``{pid}`` in the path gives each process its own.
+    Several processes (web server workers) may write the same file: each write takes a lock
+    shared by all of them and continues the chain from the record actually last in the file.
+    ``{pid}`` in the path still gives each process its own file; ``{date}`` (UTC, ``YYYY-MM-DD``)
+    starts a new file, with a new chain, every day. Rotate this way, never with tools that cut
+    or copy-and-truncate the file (``logrotate copytruncate``): that breaks the chain.
     """
 
     def __init__(
@@ -119,14 +167,28 @@ class AuditLog:
         if redact is not None and not callable(redact):
             raise TypeError("redact must be callable")
         self._key = coerce_key(hmac_key) if hmac_key is not None else None
-        self._path = Path(str(path).replace("{pid}", str(os.getpid())))
+        self._template = str(path).replace("{pid}", str(os.getpid()))
         self._redactor = Redactor((*DEFAULT_REDACT_KEYS, *redact_keys), max_str=max_str)
         self._hook = redact
         self._durable = durable
         self._lock = threading.Lock()
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        last = _last_record(self._path) if self._path.exists() else None
+        self._open(self._current_path())
+
+    def _current_path(self) -> Path:
+        return Path(self._template.replace("{date}", _today()))
+
+    def _open(self, path: Path) -> None:
+        """Continue the chain of ``path`` (or start one)."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self._path = path
+        self._sync()
+
+    def _sync(self) -> None:
+        """Read where the chain of the current file ends (another process may have written)."""
+        exists = self._path.exists()
+        last = _last_record(self._path) if exists else None
         self._next_seq, self._prev = (last[0] + 1, last[1]) if last else (0, GENESIS)
+        self._size = self._path.stat().st_size if exists else 0
 
     @property
     def path(self) -> Path:
@@ -156,29 +218,44 @@ class AuditLog:
             raise TypeError("tool must be a string or None")
         body = self.clean(data or {})
         with self._lock:
-            record: dict[str, Any] = {
-                "v": FORMAT_VERSION,
-                "seq": self._next_seq,
-                "ts": _now(),
-                "event": event,
-                "tool": tool,
-                "data": body,
-                "prev": self._prev,
-            }
-            digest = record_hash(record)
-            record["hash"] = digest
-            if self._key is not None:
-                record["sig"] = sign(self._key, digest)
-            line = canonical(record) + b"\n"
-            fd = os.open(self._path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o600)
-            try:
-                os.write(fd, line)
-                if self._durable:
-                    os.fsync(fd)
-            finally:
-                os.close(fd)
-            self._next_seq += 1
-            self._prev = digest
+            path = self._current_path()
+            if path != self._path:
+                self._open(path)
+            with _FileLock(self._path):
+                return self._append(event, tool, body)
+
+    def _append(self, event: str, tool: str | None, body: dict[str, Any]) -> dict[str, Any]:
+        """Write one record. The caller holds both the thread lock and the file lock."""
+        try:
+            size = self._path.stat().st_size
+        except FileNotFoundError:
+            size = 0
+        if size != self._size:
+            self._sync()  # another process wrote (or the file was replaced): continue from the real end
+        record: dict[str, Any] = {
+            "v": FORMAT_VERSION,
+            "seq": self._next_seq,
+            "ts": _now(),
+            "event": event,
+            "tool": tool,
+            "data": body,
+            "prev": self._prev,
+        }
+        digest = record_hash(record)
+        record["hash"] = digest
+        if self._key is not None:
+            record["sig"] = sign(self._key, digest)
+        line = canonical(record) + b"\n"
+        fd = os.open(self._path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o600)
+        try:
+            os.write(fd, line)
+            if self._durable:
+                os.fsync(fd)
+        finally:
+            os.close(fd)
+        self._next_seq += 1
+        self._prev = digest
+        self._size += len(line)
         return record
 
     # ---------------------------------------------------------------- decorator

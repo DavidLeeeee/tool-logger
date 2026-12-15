@@ -4,7 +4,7 @@ from tool_logger._records import DEFAULT_REDACT_KEYS, REDACTED, LogError, Redact
 from tool_logger._version import __version__
 from tool_logger.log import AuditLog
 from tool_logger.sink import LoggerSink
-from tool_logger.verifier import Problem, Report, verify
+from tool_logger.verifier import Problem, Report, log_files, verify, verify_many
 
 __all__ = [
     "DEFAULT_REDACT_KEYS",
@@ -16,6 +16,8 @@ __all__ = [
     "Redactor",
     "Report",
     "__version__",
+    "log_files",
     "record_hash",
     "verify",
+    "verify_many",
 ]

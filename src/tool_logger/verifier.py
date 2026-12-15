@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import glob
 import json
 import os
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -84,21 +86,43 @@ def verify(
     """
     hmac_key = coerce_key(key) if key is not None else None
     report = Report(signatures_checked=hmac_key is not None)
-    data = Path(path).read_bytes()
-    if data and not data.endswith(b"\n"):
-        report.add(0, "the last line is incomplete (crash during a write, or the file was cut)")
-    lines = data.split(b"\n")
-    if lines and lines[-1] == b"":
-        lines.pop()
     prev = GENESIS
-    for index, raw in enumerate(lines):
-        record = _check_record(report, index + 1, raw, index, prev, hmac_key)
-        digest = record.get("hash")
-        prev = digest if isinstance(digest, str) else ""
-        report.count += 1
+    lineno = 0
+    with Path(path).open("rb") as fh:  # streamed: memory use does not grow with the file
+        for raw in fh:
+            lineno += 1
+            if not raw.endswith(b"\n"):
+                report.add(0, "the last line is incomplete (crash during a write, or the file was cut)")
+            record = _check_record(report, lineno, raw.rstrip(b"\n"), lineno - 1, prev, hmac_key)
+            digest = record.get("hash")
+            prev = digest if isinstance(digest, str) else ""
+            report.count += 1
     report.head = prev if report.count else None
     if expect_count is not None and report.count != expect_count:
         report.add(0, f"{report.count} records, expected {expect_count} (records were removed or added at the end)")
     if expect_head is not None and report.head != expect_head:
         report.add(0, "the last hash differs from the expected head (the end of the log changed)")
     return report
+
+
+def log_files(patterns: Iterable[str | os.PathLike[str]]) -> list[Path]:
+    """Files named by paths or glob patterns (``logs/calls-*.jsonl``), sorted, each once.
+
+    Patterns are expanded here, so they work in shells that do not expand them (PowerShell).
+    """
+    found: dict[Path, None] = {}
+    for pattern in patterns:
+        text = os.fspath(pattern)
+        if any(char in text for char in "*?["):
+            matches = sorted(Path(p) for p in glob.glob(text))
+            if not matches:
+                raise FileNotFoundError(f"no file matches {text!r}")
+            found.update(dict.fromkeys(matches))
+        else:
+            found[Path(text)] = None
+    return list(found)
+
+
+def verify_many(patterns: Iterable[str | os.PathLike[str]], *, key: bytes | str | None = None) -> dict[Path, Report]:
+    """:func:`verify` for every file (per process ``{pid}``, per day ``{date}``); each has its own chain."""
+    return {file: verify(file, key=key) for file in log_files(patterns)}
