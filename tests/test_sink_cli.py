@@ -106,3 +106,30 @@ def test_cli_failures(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: p
     assert main(["verify", str(path), "--key-env", "SHORT"]) == 2
     with pytest.raises(SystemExit):
         main(["--version"])
+
+
+def test_sink_writes_the_trail_and_asks_for_results_only_when_logging_them(tmp_path: Path) -> None:
+    from dataclasses import dataclass
+
+    @dataclass
+    class Entry:
+        gate: str
+        verdict: str
+        reason: str = ""
+
+    @dataclass
+    class TrailDecision(Decision):
+        trail: tuple[Entry, ...] = ()
+
+    sink = LoggerSink(tmp_path / "a.jsonl")
+    assert sink.receives_results is False
+    assert LoggerSink(tmp_path / "b.jsonl", include_result=True).receives_results is True
+    trail = (Entry("kill_switch", "abstain"), Entry("rbac", "allow", "viewer.allow"))
+    sink.emit(Event(decision=TrailDecision(trail=trail)))
+    sink.emit(Event(decision=TrailDecision()))
+    first, second = rows(sink.log.path)
+    assert first["data"]["trail"] == [
+        {"gate": "kill_switch", "verdict": "abstain", "reason": ""},
+        {"gate": "rbac", "verdict": "allow", "reason": "viewer.allow"},
+    ]
+    assert "trail" not in second["data"]

@@ -6,6 +6,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-15
+
+### Added
+
+- `LoggerSink` writes the decision `trail` (every gate's answer, in order) that tooljigi 0.3+ attaches,
+  so the log shows why a call ran, not only which gate decided.
+- `LoggerSink.receives_results` (follows `include_result`): tooljigi 0.3+ hands tool results only to
+  sinks that ask for them. With tooljigi 0.3, `include_result = true` needs tool-logger 0.2.
+
 ## [0.1.0] - 2026-12-14
 
 ### Added
@@ -18,5 +27,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - `LoggerSink` for tooljigi (`[logger]` section): decisions, approvals and results.
 - `verify()` and the `tool-logger verify` / `tool-logger head` commands.
 
-[Unreleased]: https://github.com/DavidLeeeee/tool-logger/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/DavidLeeeee/tool-logger/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/DavidLeeeee/tool-logger/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/DavidLeeeee/tool-logger/releases/tag/v0.1.0

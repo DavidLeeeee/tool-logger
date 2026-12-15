@@ -31,9 +31,12 @@ def _principal(principal: object) -> dict[str, Any] | None:
 class LoggerSink:
     """A tooljigi sink. ``Jigi(sinks=[LoggerSink])`` reads the ``[logger]`` section of tooljigi.toml.
 
-    Decision events record who asked for which tool, with which arguments, and
-    which gate decided; result events record success and duration. List-phase
+    Decision events record who asked for which tool, with which arguments,
+    which gate decided and (tooljigi 0.3+) every gate's answer in order
+    (``trail``); result events record success and duration. List-phase
     decisions (what the model was shown) are skipped unless ``log_list=True``.
+    Tool results are written only with ``include_result=True``; only then does
+    tooljigi 0.3+ hand them to this sink at all (``receives_results``).
     """
 
     name = "tool-logger"
@@ -55,6 +58,11 @@ class LoggerSink:
             self.log = AuditLog(log, **log_options)
         self.include_result = include_result
         self.log_list = log_list
+
+    @property
+    def receives_results(self) -> bool:
+        """Tells tooljigi 0.3+ whether to pass tool results to this sink (they may hold secrets)."""
+        return self.include_result
 
     @classmethod
     def from_config(cls, section: Mapping[str, Any]) -> LoggerSink:
@@ -92,6 +100,16 @@ class LoggerSink:
         if kind == "decision":
             args = getattr(ctx, "args", None)
             data["args"] = dict(args) if isinstance(args, Mapping) else None
+        trail = getattr(decision, "trail", None) or ()
+        if trail:
+            data["trail"] = [
+                {
+                    "gate": _text(getattr(entry, "gate", None)),
+                    "verdict": _text(getattr(entry, "verdict", None)),
+                    "reason": _text(getattr(entry, "reason", None)),
+                }
+                for entry in trail
+            ]
         outcome = getattr(event, "outcome", None)
         if outcome is not None:
             data["ok"] = bool(getattr(outcome, "ok", False))

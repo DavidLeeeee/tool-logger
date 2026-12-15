@@ -59,7 +59,7 @@ Arguments are logged, so secrets are hidden by default: keys containing `passwor
 log = AuditLog("audit.jsonl", redact=lambda data: {**data, "email": "***"})
 ```
 
-Long strings are cut (`max_str=4096`), objects that are not JSON become `<TypeName>` (never their `repr`), results are not logged unless `include_result=True`.
+Long strings are cut (`max_str=4096`), objects that are not JSON become `<TypeName>` (never their `repr`), results are not logged unless `include_result=True` (with tooljigi 0.3+, only then does tooljigi hand results to the sink at all). With tooljigi 0.3+ each decision also records its `trail`: every gate's answer in order, so the log shows why a call ran.
 
 ## With tooljigi
 
