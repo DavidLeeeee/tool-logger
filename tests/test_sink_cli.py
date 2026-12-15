@@ -14,7 +14,8 @@ from .conftest import KEY, Ctx, Decision, Event, Outcome
 
 
 def rows(path: Path) -> list[dict[str, Any]]:
-    return [json.loads(x) for x in path.read_text().splitlines()]
+    """Records the sink wrote (without log.start)."""
+    return [r for r in (json.loads(x) for x in path.read_text().splitlines()) if r["event"] != "log.start"]
 
 
 class Verdict(StrEnum):
@@ -78,10 +79,15 @@ def test_cli_verify_and_head(
     assert main(["verify", str(path)]) == 0
     assert "signatures not checked" in capsys.readouterr().out
     monkeypatch.setenv("K", KEY)
-    assert main(["verify", str(path), "--key-env", "K", "--expect-head", head, "--expect-count", "1"]) == 0
+    log_id = log.log_id or ""
+    args = ["--expect-head", head, "--expect-count", str(count), "--expect-log", log_id]
+    assert main(["verify", str(path), "--key-env", "K", *args]) == 0
     assert "signatures valid" in capsys.readouterr().out
+    assert main(["verify", str(path), "--key-env", f"{log.key_id}=K"]) == 0
+    assert main(["verify", str(path), "--key-env", "other=K"]) == 1
+    assert "no key for key id" in capsys.readouterr().out
     assert main(["head", str(path)]) == 0
-    assert capsys.readouterr().out.strip() == f"{count} {head}"
+    assert capsys.readouterr().out.strip() == f"{count} {head} {log_id}"
 
     unsigned = tmp_path / "u.jsonl"
     AuditLog(unsigned).write("x")
@@ -89,8 +95,8 @@ def test_cli_verify_and_head(
     assert "unsigned log" in capsys.readouterr().out
     empty = tmp_path / "e.jsonl"
     empty.write_text("")
-    assert main(["head", str(empty)]) == 0
-    assert capsys.readouterr().out.strip() == "0 -"
+    assert main(["head", str(empty)]) == 1
+    assert "does not verify" in capsys.readouterr().err
 
 
 def test_cli_failures(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:

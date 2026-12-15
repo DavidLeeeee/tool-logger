@@ -8,7 +8,19 @@ from typing import Any
 
 from tool_logger.log import AuditLog
 
-_SECTION_KEYS = frozenset({"path", "hmac_key_env", "redact_keys", "max_str", "durable", "include_result", "log_list"})
+_SECTION_KEYS = frozenset(
+    {
+        "path",
+        "hmac_key_env",
+        "hmac_key_id",
+        "redact_keys",
+        "scan_values",
+        "max_str",
+        "durable",
+        "include_result",
+        "log_list",
+    }
+)
 
 
 def _text(value: object) -> str | None:

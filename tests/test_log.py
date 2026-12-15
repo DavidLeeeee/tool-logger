@@ -21,17 +21,26 @@ def lines(path: Path) -> list[dict[str, Any]]:
     return [json.loads(x) for x in path.read_text("utf-8").splitlines()]
 
 
+def entries(path: Path) -> list[dict[str, Any]]:
+    """The records an app wrote (without tool-logger's own log.start / log.end)."""
+    return [r for r in lines(path) if r["event"] not in ("log.start", "log.end")]
+
+
 def test_records_form_a_chain(tmp_path: Path) -> None:
     log = AuditLog(tmp_path / "a.jsonl")
     assert log.head == (0, "0" * 64) and not log.signed
     first = log.write("call", "get_user", {"user_id": 1})
     second = log.write("note")
-    assert first["seq"] == 0 and second["seq"] == 1
+    start = lines(log.path)[0]
+    assert start["event"] == "log.start" and start["seq"] == 0 and start["prev"] == "0" * 64
+    assert start["data"] == {"format": 2, "prev_log": None, "prev_head": None, "series": log.log_id}
+    assert first["seq"] == 1 and second["seq"] == 2 and first["prev"] == start["hash"]
+    assert first["log"] == second["log"] == start["log"] == log.log_id and len(log.log_id or "") == 32
     assert second["prev"] == first["hash"] and record_hash(second) == second["hash"]
     assert second["tool"] is None and second["data"] == {}
-    assert "sig" not in first
-    assert log.head == (2, second["hash"])
-    assert lines(log.path) == [first, second]
+    assert "sig" not in first and "kid" not in first and first["v"] == 2
+    assert log.head == (3, second["hash"])
+    assert lines(log.path) == [start, first, second]
     assert verify(log.path).ok
 
 
@@ -40,9 +49,9 @@ def test_reopen_continues_the_chain(tmp_path: Path) -> None:
     AuditLog(path).write("one")
     again = AuditLog(path)
     rec = again.write("two")
-    assert rec["seq"] == 1
+    assert rec["seq"] == 2 and again.log_id == rec["log"]
     report = verify(path)
-    assert report.ok and report.count == 2 and report.head == rec["hash"]
+    assert report.ok and report.count == 3 and report.head == rec["hash"] and report.log_id == rec["log"]
 
 
 def test_signed_records(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -130,7 +139,7 @@ def test_pid_in_path_and_durable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(logmod.os, "fsync", lambda fd: synced.append(fd))
     log = AuditLog(tmp_path / "log-{pid}.jsonl", durable=True)
     log.write("x")
-    assert log.path.name == f"log-{os.getpid()}.jsonl" and len(synced) == 1
+    assert log.path.name == f"log-{os.getpid()}.jsonl" and len(synced) == 2  # log.start and the record
 
 
 def test_damaged_tail_is_refused(tmp_path: Path) -> None:
@@ -159,7 +168,7 @@ def test_tail_reader_crosses_chunks(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     assert AuditLog(path).head == first.head
     single = tmp_path / "b.jsonl"
     AuditLog(single).write("x")
-    assert AuditLog(single).head[0] == 1
+    assert AuditLog(single).head[0] == 2
     monkeypatch.setattr(logmod, "_MAX_LINE", 10)
     with pytest.raises(LogError, match="longer"):
         AuditLog(path)
@@ -179,7 +188,7 @@ def test_threads_keep_the_chain(tmp_path: Path) -> None:
     for w in workers:
         w.join()
     report = verify(log.path)
-    assert report.ok and report.count == 200
+    assert report.ok and report.count == 201
 
 
 def test_record_decorator_sync(tmp_path: Path) -> None:
@@ -194,7 +203,7 @@ def test_record_decorator_sync(tmp_path: Path) -> None:
     assert get_user("1", 5, flag=True) == "user 1"
     with pytest.raises(KeyError):
         get_user("boom")
-    recs = lines(log.path)
+    recs = entries(log.path)
     assert [r["event"] for r in recs] == ["call", "result", "call", "result"]
     assert recs[0]["data"]["args"] == {"user_id": "1", "extra": [5], "token": REDACTED, "flag": True}
     assert recs[1]["data"]["ok"] is True and "result" not in recs[1]["data"]
@@ -210,7 +219,7 @@ def test_record_decorator_options_and_methods(tmp_path: Path) -> None:
             return {"key": key}
 
     assert Service().lookup("k") == {"key": "k"}
-    recs = lines(log.path)
+    recs = entries(log.path)
     assert recs[0]["tool"] == "svc.lookup" and recs[0]["data"]["args"] == {"key": "k"}
     assert recs[1]["data"]["result"] == {"key": "k"}
     with pytest.raises(ValueError, match="name="):
@@ -249,7 +258,7 @@ def test_record_decorator_async(tmp_path: Path) -> None:
             await fetch("bad")
 
     asyncio.run(run())
-    recs = lines(log.path)
+    recs = entries(log.path)
     assert recs[1]["data"]["result"] == "body"
     assert recs[3]["data"]["ok"] is False and "result" not in recs[3]["data"]
     assert verify(log.path).ok

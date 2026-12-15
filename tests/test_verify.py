@@ -31,9 +31,10 @@ def messages(path: Path, **kwargs: object) -> list[str]:
 
 def test_clean_log_verifies(signed: Path) -> None:
     report = verify(signed, key=KEY)
-    assert report.ok and report.count == 4 and report.signed == 4 and report.signatures_checked
+    assert report.ok and report.count == 5 and report.signed == 5 and report.signatures_checked
+    assert report.format == 2 and report.log_id and not report.closed
     head = report.head
-    assert verify(signed, expect_head=head, expect_count=4).ok
+    assert verify(signed, expect_head=head, expect_count=5, expect_log=report.log_id).ok
 
 
 def test_edit_is_detected(signed: Path) -> None:
@@ -64,15 +65,15 @@ def test_rebuilt_chain_needs_the_key(signed: Path, tmp_path: Path) -> None:
         forged.write("call", "t", {"i": i})
     assert verify(forged.path).ok
     problems = messages(forged.path, key=KEY)
-    assert problems.count("signature missing or invalid") == 4
+    assert problems.count("signature missing or invalid") == 5
 
 
 def test_cut_tail_needs_an_anchor(signed: Path) -> None:
     head = verify(signed).head
     rewrite(signed, lambda rows: rows[:3])
     assert verify(signed).ok
-    found = messages(signed, expect_head=head, expect_count=4)
-    assert any("expected 4" in m for m in found) and any("head" in m for m in found)
+    found = messages(signed, expect_head=head, expect_count=5)
+    assert any("expected 5" in m for m in found) and any("head" in m for m in found)
 
 
 def test_bad_lines(tmp_path: Path) -> None:
@@ -84,10 +85,12 @@ def test_bad_lines(tmp_path: Path) -> None:
 
 
 def test_empty_file(tmp_path: Path) -> None:
+    """Re-review: an emptied log used to verify."""
     path = tmp_path / "a.jsonl"
     path.write_text("")
     report = verify(path)
-    assert report.ok and report.count == 0 and report.head is None
+    assert not report.ok and report.count == 0 and report.head is None
+    assert [p.message for p in report.problems] == ["the log is empty (a log file always has records; it was emptied)"]
 
 
 def test_problem_cap_and_str(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

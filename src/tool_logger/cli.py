@@ -7,8 +7,9 @@ import os
 import sys
 from collections.abc import Sequence
 
+from tool_logger._records import key_id
 from tool_logger._version import __version__
-from tool_logger.verifier import Report, log_files, verify
+from tool_logger.verifier import Keys, Report, log_files, verify, verify_many
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -17,22 +18,39 @@ def _parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
     check = sub.add_parser("verify", help="verify the hash chain (and signatures with --key-env)")
     check.add_argument("file", nargs="+", help="log files or patterns such as 'logs/calls-*.jsonl'")
-    check.add_argument("--key-env", metavar="NAME", help="environment variable holding the HMAC key")
+    check.add_argument(
+        "--key-env",
+        metavar="[KID=]NAME",
+        action="append",
+        default=[],
+        help="environment variable holding an HMAC key (repeat for several keys; KID= names its key id)",
+    )
     check.add_argument("--expect-head", metavar="HASH", help="hash the last record must have")
     check.add_argument("--expect-count", metavar="N", type=int, help="number of records the log must have")
-    head = sub.add_parser("head", help="print '<records> <last hash>' to store somewhere else")
+    check.add_argument("--expect-log", metavar="ID", help="log id the file must have")
+    head = sub.add_parser("head", help="print '<records> <last hash> <log id>' to store somewhere else")
     head.add_argument("file")
     return parser
 
 
+def _read_keys(specs: list[str]) -> Keys | None:
+    """``NAME`` (one key, any key id) or ``KID=NAME`` pairs; several plain NAMEs use their default ids."""
+    if not specs:
+        return None
+    keys: dict[str, str] = {}
+    for spec in specs:
+        kid, _, name = spec.rpartition("=")
+        value = os.environ.get(name)
+        if not value:
+            raise ValueError(f"environment variable {name} is not set")
+        if len(specs) == 1 and not kid:
+            return value
+        keys[kid or key_id(value.encode())] = value
+    return keys
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
-    key = None
-    if getattr(args, "key_env", None):
-        key = os.environ.get(args.key_env)
-        if not key:
-            print(f"error: environment variable {args.key_env} is not set", file=sys.stderr)
-            return 2
     if args.command == "head":
         try:
             report = verify(args.file)
@@ -42,16 +60,27 @@ def main(argv: Sequence[str] | None = None) -> int:
         if not report.ok:
             print(f"error: {args.file} does not verify; run `tool-logger verify {args.file}`", file=sys.stderr)
             return 1
-        print(f"{report.count} {report.head or '-'}")
+        print(" ".join(str(x) for x in (report.count, report.head, report.log_id) if x is not None))
         return 0
     try:
+        key = _read_keys(args.key_env)
         files = log_files(args.file)
-        if len(files) > 1 and (args.expect_head or args.expect_count is not None):
-            print("error: --expect-head/--expect-count need exactly one file", file=sys.stderr)
+        expects = (args.expect_head, args.expect_count, args.expect_log)
+        if len(files) > 1 and any(e is not None for e in expects):
+            print("error: --expect-head/--expect-count/--expect-log need exactly one file", file=sys.stderr)
             return 2
-        reports = {
-            file: verify(file, key=key, expect_head=args.expect_head, expect_count=args.expect_count) for file in files
-        }
+        if len(files) == 1:
+            reports = {
+                files[0]: verify(
+                    files[0],
+                    key=key,
+                    expect_head=args.expect_head,
+                    expect_count=args.expect_count,
+                    expect_log=args.expect_log,
+                )
+            }
+        else:
+            reports = verify_many(files, key=key)
     except (OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -73,5 +102,10 @@ def _print(name: str, report: Report, *, prefix: str) -> int:
     if not report.signatures_checked and not report.signed:
         note = "unsigned log"
     print(f"ok   {name}: {report.count} records, chain intact, {note}")
-    print(f"head {report.head or '-'}")
+    if report.format == 1:
+        print(
+            "note: format 1 (tool-logger 0.x): no log id, so a cut beginning or a swapped file cannot be "
+            "detected; new records are written in format 2"
+        )
+    print(f"head {report.head or '-'}" + (f" log {report.log_id}" if report.log_id else ""))
     return 0

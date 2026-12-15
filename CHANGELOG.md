@@ -10,6 +10,36 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 Release candidate for 1.0.0 (install with `pip install --pre`).
 
+### Security
+
+- Record format 2 (`"v": 2`). A cut beginning, an emptied file, and another log signed with the same
+  key put in its place all verified. Every record now carries the file's random log id, record 0 is
+  `log.start`, an empty file fails, and `--expect-log` / `expect_log` pins a file. With `{date}`
+  rotation the old file ends with `log.end` and the new `log.start` names its log id and final head,
+  so `verify_many` finds a deleted day or a day whose end was cut. Format 1 files still verify, and
+  writing to one continues its chain (`log.start` with `"upgraded_from": 1`).
+- `verify` checked the chain but not the bytes: a duplicate key placed first (which many readers take)
+  or a re-serialized line passed. Each line must now be exactly its canonical form.
+- Redaction looked only at key names, compared literally (`x-api-key`, `pwd` were logged). Keys are now
+  compared without case and separators, more names are covered, and values are scanned for secrets
+  (`Bearer …`, `password=…`, `user:password@`, JWTs, common API key formats, private keys;
+  `scan_values=False` turns this off).
+- The `redact` hook got the caller's own nested objects, so a hook that changed them changed the
+  arguments the tool then ran with. It now gets a copy.
+
+### Added
+
+- Key ids: `kid` beside each signature (`hmac_key_id=`, default: a fingerprint of the key); `verify`
+  takes a mapping of key id to key, and `tool-logger verify --key-env KID=NAME` (repeatable), so logs
+  verify across a key change. `key_id()`, `FORMAT_VERSION`, `Report.log_id` / `format` / `closed` /
+  `prev_log` / `prev_head` / `series`.
+- README: the record format is specified byte for byte.
+
+### Changed
+
+- `tool-logger head` prints the log id as a third field. An empty file no longer verifies.
+- `log.start` and `log.end` are reserved event names.
+
 ### Fixed
 
 - Several processes writing one file broke the hash chain (each kept its own sequence), which `verify`
@@ -25,7 +55,7 @@ Release candidate for 1.0.0 (install with `pip install --pre`).
 
 ### Stability
 
-From 1.0.0 this package follows Semantic Versioning; see "Stability" in the README.
+From 1.0.0 this package follows Semantic Versioning; see "Stability" in the README. SECURITY.md: the previous minor release also gets security fixes for six months; deprecation and Python support rules are written down.
 
 ## [0.2.0] - 2026-12-15
 
